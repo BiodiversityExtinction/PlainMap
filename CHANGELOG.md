@@ -2,11 +2,15 @@
 
 All notable changes to PlainMap will be documented here.
 
-## Unreleased
+## v0.3.1 - 2026-12-17
 
 ### Added
 
 - Added opt-in `--run-odam` to profile transversion mismatches on the final BAM with the external ODam executable. `--odam` selects the executable, and `--odam-max-reads` controls the random read cap. Results are checkpointed separately from mapping, and PDF output is produced when `Rscript` is available.
+
+### Changed
+
+- Chunked runs now map fastp output chunks directly instead of pooling and re-splitting trimmed reads. Adapters are inferred once per input unit when possible and reused across its chunks. Unchunked mapping retains the existing pooled workflow.
 
 ## v0.3.0 - 2026-11-09
 

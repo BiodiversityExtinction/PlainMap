@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# PlainMap v0.3.0
+# PlainMap v0.3.1
 # Lightweight, restartable mapping pipeline for ancient-fast, ancient-all, and modern DNA
 #
 # Key properties:
@@ -39,7 +39,7 @@ fi
 ###############################################################################
 # DEFAULTS
 ###############################################################################
-VERSION="0.3.0"
+VERSION="0.3.1"
 
 THREADS=1
 MINLEN=30

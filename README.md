@@ -4,7 +4,7 @@ PlainMap is a lightweight, restartable mapping pipeline for modern and degraded 
 
 PlainMap is implemented as a **single Bash script** and focuses on preprocessing, mapping, duplicate handling, BAM generation, and summary statistics without requiring a workflow engine or complex configuration system.
 
-Current version: **v0.3.0**
+Current version: **v0.3.1**
 
 ---
 
@@ -493,7 +493,7 @@ PlainMap provides two duplicate-removal policies:
 
 Using DeDup `--merged` is well suited to merged reads whose aligned ends represent both molecular ends. For true SE reads shorter than the original molecule, the aligned 3' end may not be the molecular end; DeDup can therefore leave some duplicates unresolved. The selected method is recorded in the run configuration and summary statistics, and cannot be changed when resuming. The immutable earlier release tags remain available for exact software-version reproduction. Ancient analyses requiring the v0.1-v0.2.1 mapping default should specify `--gap-opens 1`; v0.2.2 and later default to `2`.
 
-## Limitations (v0.3.0)
+## Limitations (v0.3.1)
 
 - Single read group per sample
 - No QC plotting
@@ -504,7 +504,7 @@ Using DeDup `--merged` is well suited to merged reads whose aligned ends represe
 
 ## Development Status
 
-PlainMap is **v0.3.0** and under active development.
+PlainMap is **v0.3.1** and under active development.
 
 Issues, feedback, and pull requests are welcome.
 
