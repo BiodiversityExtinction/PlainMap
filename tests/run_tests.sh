@@ -626,6 +626,56 @@ else
   echo "Skipping mapDamage tests (mapDamage not found in PATH)"
 fi
 
+echo "Testing optional ODam outputs, resume, and recovery"
+cat > "$TMP_ROOT/mock_odam.sh" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ "${1:-}" == --help ]]; then exit 0; fi
+summary= pos= pdf= sample= bam= ref= mapq= max_reads=
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --summary-tsv-out) summary="$2"; shift 2 ;;
+    --pos-tsv-out) pos="$2"; shift 2 ;;
+    --plot-pdf-out) pdf="$2"; shift 2 ;;
+    --sample-label) sample="$2"; shift 2 ;;
+    --bam) bam="$2"; shift 2 ;;
+    --reference) ref="$2"; shift 2 ;;
+    --min-mapq) mapq="$2"; shift 2 ;;
+    --max-reads) max_reads="$2"; shift 2 ;;
+    --threads) shift 2 ;;
+    *) echo "Unexpected ODam argument: $1" >&2; exit 1 ;;
+  esac
+done
+[[ -s "$bam" && -s "$ref" && "$sample" == odam && "$mapq" == 20 && "$max_reads" == 1000000 ]]
+printf 'sample\tstatus\n%s\tok\n' "$sample" > "$summary"
+printf 'End\tPos\n5p\t1\n' > "$pos"
+[[ -z "$pdf" ]] || printf 'mock PDF\n' > "$pdf"
+printf 'invoked\n' >> "$MOCK_ODAM_CALLS"
+EOF
+chmod +x "$TMP_ROOT/mock_odam.sh"
+export MOCK_ODAM_CALLS="$TMP_ROOT/odam_invocations"
+odam_out="$TMP_ROOT/odam_test"
+run_plainmap odam modern "$odam_out" --dedup-method samtools \
+  --run-odam --odam "$TMP_ROOT/mock_odam.sh" --keep-intermediate
+test -s "$odam_out/odam_odam/odam_ODam_summary.tsv"
+test -s "$odam_out/odam_odam/odam_pos.tsv"
+[[ "$(wc -l < "$MOCK_ODAM_CALLS")" -eq 1 ]]
+run_plainmap odam modern "$odam_out" --dedup-method samtools \
+  --run-odam --odam "$TMP_ROOT/mock_odam.sh" --keep-intermediate
+[[ "$(wc -l < "$MOCK_ODAM_CALLS")" -eq 1 ]]
+rm "$odam_out/odam_odam/odam_pos.tsv"
+run_plainmap odam modern "$odam_out" --dedup-method samtools \
+  --run-odam --odam "$TMP_ROOT/mock_odam.sh" --keep-intermediate
+[[ "$(wc -l < "$MOCK_ODAM_CALLS")" -eq 2 ]]
+if run_plainmap odam modern "$odam_out" --dedup-method samtools \
+    --run-odam --odam "$TMP_ROOT/mock_odam.sh" --odam-max-reads 0 \
+    --keep-intermediate; then
+  echo "ERROR: ODam setting change unexpectedly resumed an existing run" >&2
+  exit 1
+fi
+grep -F "odam_max_reads: previous='1000000'; current='0'" \
+  "$odam_out/odam_plainmap.log" >/dev/null
+
 echo "Testing corrupt FASTQ validation failure"
 cp "$TMP_ROOT/sra_R1.fastq.gz" "$TMP_ROOT/corrupt.fastq.gz"
 truncate -s -8 "$TMP_ROOT/corrupt.fastq.gz"

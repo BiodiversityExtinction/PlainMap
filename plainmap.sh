@@ -59,6 +59,8 @@ RUN_ADAPTCLEAN=0
 
 # mapDamage toggle (default OFF for all library types)
 RUN_MAPDAMAGE=0
+RUN_ODAM=0
+ODAM_MAX_READS=1000000
 # When RUN_MAPDAMAGE=1 and --threads > 1, mapDamage is split by whole contig and
 # run in parallel, then merged; set to 1 to force the old single-process behavior.
 MAPDAMAGE_SERIAL=0
@@ -76,6 +78,7 @@ BWA=${BWA:-bwa}
 SAMTOOLS=${SAMTOOLS:-samtools}
 DEDUP=${DEDUP:-dedup}
 MAPDAMAGE=${MAPDAMAGE:-mapDamage}
+ODAM=${ODAM:-ODam.py}
 PYTHON=${PYTHON:-python3}
 
 # Disk-space behavior:
@@ -113,6 +116,8 @@ Optional:
   --trim-only                                Run fastp and optional AdaptClean; exit before mapping
   --run-mapdamage                            Run mapDamage (any library type; default OFF)
   --mapdamage-serial                         Disable automatic contig-split mapDamage parallelization
+  --run-odam                                 Profile transversion mismatches on the final BAM (default OFF)
+  --odam-max-reads INT                       Random eligible-read sample size (default: 1000000; 0 = all)
   --tmpdir DIR                               Custom temp dir (e.g. node-local scratch)
   --keep-intermediate                        Keep <outdir>/<prefix>/work
   --no-resume                                Disable resume (default is resume ON)
@@ -128,6 +133,7 @@ Tool overrides:
   --samtools CMD
   --dedup CMD
   --mapdamage CMD
+  --odam CMD                                 ODam.py executable (requires pysam)
   --python CMD
 
 Resume safety:
@@ -180,6 +186,8 @@ while [[ $# -gt 0 ]]; do
     --run-mapdamage) RUN_MAPDAMAGE=1; shift ;;
     --no-mapdamage) RUN_MAPDAMAGE=0; shift ;;                  # backward-compatible no-op
     --mapdamage-serial) MAPDAMAGE_SERIAL=1; shift ;;
+    --run-odam) RUN_ODAM=1; shift ;;
+    --odam-max-reads) need_arg "$1" "${2-}"; ODAM_MAX_READS="$2"; shift 2 ;;
     --tmpdir) need_arg "$1" "${2-}"; TMPDIR_USER="$2"; shift 2 ;;
     --keep-intermediate) KEEP_INTERMEDIATE=1; shift ;;
     --resume) RESUME=1; shift ;;
@@ -195,6 +203,7 @@ while [[ $# -gt 0 ]]; do
     --samtools) need_arg "$1" "${2-}"; SAMTOOLS="$2"; shift 2 ;;
     --dedup) need_arg "$1" "${2-}"; DEDUP="$2"; shift 2 ;;
     --mapdamage) need_arg "$1" "${2-}"; MAPDAMAGE="$2"; shift 2 ;;
+    --odam) need_arg "$1" "${2-}"; ODAM="$2"; shift 2 ;;
     --python) need_arg "$1" "${2-}"; PYTHON="$2"; shift 2 ;;
     -h|--help) usage ;;
     *) echo "Unknown option $1"; usage ;;
@@ -215,6 +224,7 @@ done
 [[ "$THREADS" =~ ^[0-9]+$ ]] || { echo "ERROR: --threads must be an integer"; exit 1; }
 [[ "$MAX_READS_PER_CHUNK" =~ ^[0-9]+$ ]] || { echo "ERROR: --max-reads-per-chunk must be an integer"; exit 1; }
 [[ "$PILOT_FRAGMENTS" =~ ^[0-9]+$ ]] || { echo "ERROR: --pilot-fragments must be an integer"; exit 1; }
+[[ "$ODAM_MAX_READS" =~ ^[0-9]+$ ]] || { echo "ERROR: --odam-max-reads must be a non-negative integer"; exit 1; }
 
 ###############################################################################
 # PATH RESOLUTION
@@ -287,6 +297,10 @@ RUN_CONFIG="$OUT/${SAMPLE}.plainmap.run-config.tsv"
 UNMAPPED_R1_FQ="$OUT/${SAMPLE}.unmapped.R1.fastq.gz"
 UNMAPPED_R2_FQ="$OUT/${SAMPLE}.unmapped.R2.fastq.gz"
 UNMAPPED_SE_FQ="$OUT/${SAMPLE}.unmapped.SE.fastq.gz"
+ODAM_OUT="$OUT/${SAMPLE}_odam"
+ODAM_SUMMARY="$ODAM_OUT/${SAMPLE}_ODam_summary.tsv"
+ODAM_POS="$ODAM_OUT/${SAMPLE}_pos.tsv"
+ODAM_PDF="$ODAM_OUT/${SAMPLE}_transversion_misincorporation.pdf"
 
 RAW_META="$CKPT/${SAMPLE}.raw_counts.tsv"
 PE_IDLIST="$CKPT/${SAMPLE}.mapchunk_ids.pe.txt"
@@ -382,7 +396,7 @@ ckpt_ok_exists() {
 
 if [[ $RESET -eq 1 ]]; then
   log "Reset requested: restarting from scratch for sample $SAMPLE"
-  rm -rf "$WORK" "$REPORTS" "$DEDUP_REPORTS" "$OUT/${SAMPLE}_mapdamage" 2>/dev/null || true
+  rm -rf "$WORK" "$REPORTS" "$DEDUP_REPORTS" "$OUT/${SAMPLE}_mapdamage" "$ODAM_OUT" 2>/dev/null || true
   rm -f "$OUT/${SAMPLE}.final.RG.bam" "$OUT/${SAMPLE}.final.RG.bam.bai" \
         "$STATS" "$COV_TSV" "$RUN_CONFIG" "$ADAPTCLEAN_REPORT" "$ADAPTER_REPORT" \
         "$UNMAPPED_R1_FQ" "$UNMAPPED_R2_FQ" "$UNMAPPED_SE_FQ" 2>/dev/null || true
@@ -412,6 +426,10 @@ quick_preflight() {
   fi
   if [[ "$RUN_MAPDAMAGE" -eq 1 ]]; then
     require_cmd "$MAPDAMAGE"
+  fi
+  if [[ "$RUN_ODAM" -eq 1 ]]; then
+    require_cmd "$ODAM"
+    "$ODAM" --help >/dev/null 2>&1 || die "ODam is unavailable or missing Python dependencies: $ODAM"
   fi
 }
 
@@ -456,9 +474,10 @@ if [[ $DRYRUN -eq 1 ]]; then
   log "  pilot_fragments:     $PILOT_FRAGMENTS (PER-UNIT cap)"
   log "  max_reads_per_chunk: $MAX_READS_PER_CHUNK"
   log "  run_mapdamage:       $RUN_MAPDAMAGE (any library type)"
+  log "  run_odam:            $RUN_ODAM (max reads: $ODAM_MAX_READS)"
   log "  dedup_method:        $DEDUP_METHOD"
   log "  delete_as_you_go:    $DELETE_AS_YOU_GO"
-  log "Plan: manifest -> build SE/PE units -> pre-fastp chunk (optional) -> pilot per-unit (optional) -> fastp -> (AdaptClean for true SE optional) -> map (per-chunk resume) -> merge (-f overwrite) -> dedup ($DEDUP_METHOD) -> RG -> (mapDamage optional) -> coverage -> stats"
+  log "Plan: manifest -> build SE/PE units -> pre-fastp chunk (optional) -> pilot per-unit (optional) -> fastp -> (AdaptClean for true SE optional) -> map (per-chunk resume) -> merge (-f overwrite) -> dedup ($DEDUP_METHOD) -> RG -> (mapDamage optional) -> (ODam optional) -> coverage -> stats"
   exit 0
 fi
 
@@ -550,6 +569,8 @@ PY
     printf 'trim_only\t%s\n' "$TRIM_ONLY"
     printf 'run_mapdamage\t%s\n' "$RUN_MAPDAMAGE"
     printf 'mapdamage_serial\t%s\n' "$MAPDAMAGE_SERIAL"
+    printf 'run_odam\t%s\n' "$RUN_ODAM"
+    printf 'odam_max_reads\t%s\n' "$ODAM_MAX_READS"
     printf 'tmpdir\t%s\n' "${TMPDIR_USER:-<default>}"
     printf 'keep_intermediate\t%s\n' "$KEEP_INTERMEDIATE"
     printf 'resume\t%s\n' "$RESUME"
@@ -560,6 +581,7 @@ PY
     printf 'samtools\t%s\n' "$SAMTOOLS"
     printf 'dedup\t%s\n' "$DEDUP"
     printf 'mapdamage\t%s\n' "$MAPDAMAGE"
+    printf 'odam\t%s\n' "$ODAM"
     printf 'python\t%s\n' "$PYTHON"
   } > "$destination"
 }
@@ -642,6 +664,8 @@ log_run_configuration() {
   log "  emit_unmapped_fastq: $EMIT_UNMAPPED_FASTQ"
   log "  run_mapdamage:       $RUN_MAPDAMAGE"
   log "  mapdamage_serial:    $MAPDAMAGE_SERIAL"
+  log "  run_odam:            $RUN_ODAM"
+  log "  odam_max_reads:      $ODAM_MAX_READS"
   log "  resume:              $RESUME"
   log "  delete_as_you_go:    $DELETE_AS_YOU_GO"
   log "  keep_intermediate:   $KEEP_INTERMEDIATE"
@@ -655,6 +679,7 @@ log_run_configuration() {
   log "  samtools:            $SAMTOOLS"
   [[ "$DEDUP_METHOD" == "hybrid" ]] && log "  dedup:               $DEDUP" || log "  dedup:               (not used)"
   log "  mapdamage:           $MAPDAMAGE"
+  log "  odam:                $ODAM"
   log "  python:              $PYTHON"
   [[ -n "$TMPDIR_USER" ]] && log "  tmpdir override:     $TMPDIR_USER" || log "  tmpdir override:     (none)"
   [[ -n "$ADAPTER_R1" ]] && log "  adapter_r1:          set" || log "  adapter_r1:          auto"
@@ -2567,6 +2592,47 @@ if [[ "$RUN_MAPDAMAGE" -eq 1 ]]; then
     ckpt_clear mapdamage
     run_mapdamage_parallel
     ckpt_mark mapdamage
+  fi
+fi
+
+###############################################################################
+# OPTIONAL: ODam transversion profile on the final, duplicate-filtered BAM
+###############################################################################
+odam_results_ok() {
+  file_nonempty "$ODAM_SUMMARY" && file_nonempty "$ODAM_POS" || return 1
+  if command -v Rscript >/dev/null 2>&1; then
+    file_nonempty "$ODAM_PDF" || return 1
+  fi
+  awk -F '\t' -v sample="$SAMPLE" '
+    NR==1 {for (i=1; i<=NF; i++) col[$i]=i; next}
+    NR==2 {valid=(col["sample"] && col["status"] && $(col["sample"])==sample && $(col["status"])=="ok")}
+    END {exit !valid}
+  ' "$ODAM_SUMMARY"
+}
+
+if [[ "$RUN_ODAM" -eq 1 ]]; then
+  if [[ $RESUME -eq 1 && -f "$(ckpt_file odam)" ]] && odam_results_ok; then
+    log "STEP: ODam (skipped; checkpoint and outputs present)"
+  else
+    log "STEP: ODam (max reads=$ODAM_MAX_READS, min MAPQ=$MAPQ)"
+    ckpt_clear odam
+    rm -rf "$ODAM_OUT"
+    mkdir -p "$ODAM_OUT"
+    if ! file_nonempty "${REF}.fai"; then
+      log "  ODam: creating missing FASTA index"
+      "$SAMTOOLS" faidx "$REF"
+    fi
+    odam_args=( --bam "$OUT_BAM" --reference "$REF" --sample-label "$SAMPLE"
+      --threads "$THREADS" --min-mapq "$MAPQ" --max-reads "$ODAM_MAX_READS"
+      --summary-tsv-out "$ODAM_SUMMARY" --pos-tsv-out "$ODAM_POS" )
+    if command -v Rscript >/dev/null 2>&1; then
+      odam_args+=( --plot-pdf-out "$ODAM_PDF" )
+    else
+      log "  ODam: Rscript unavailable; writing TSVs without PDF"
+    fi
+    "$ODAM" "${odam_args[@]}" || die "ODam failed for $OUT_BAM"
+    odam_results_ok || die "ODam outputs are missing or incomplete: $ODAM_OUT"
+    ckpt_mark odam
   fi
 fi
 

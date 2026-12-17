@@ -2,6 +2,12 @@
 
 All notable changes to PlainMap will be documented here.
 
+## Unreleased
+
+### Added
+
+- Added opt-in `--run-odam` to profile transversion mismatches on the final BAM with the external ODam executable. `--odam` selects the executable, and `--odam-max-reads` controls the random read cap. Results are checkpointed separately from mapping, and PDF output is produced when `Rscript` is available.
+
 ## v0.3.0 - 2026-11-09
 
 ### Added

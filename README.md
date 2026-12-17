@@ -44,6 +44,7 @@ Current version: **v0.3.0**
 - Selectable duplicate handling: hybrid DeDup/samtools by default, or the v0.1 samtools-only policy
 - Separate PE and SE-like duplicate counts and duplication rates
 - Optional mapDamage for any library type, automatically parallelized by contig when `--threads` > 1
+- Optional [ODam](https://github.com/BiodiversityExtinction/ODam) transversion mismatch profiling on the final BAM
 - Optional export of unmapped reads as FASTQ (`samtools fastq`)
 
 ---
@@ -72,7 +73,7 @@ bash plainmap.sh --help
 
 This environment includes the default mapping tools and pins the fastp, BWA,
 samtools, and DeDup versions used in the evaluation. PlainMap itself remains a
-Bash script; no separate installation is needed. Optional mapDamage and
+Bash script; no separate installation is needed. Optional mapDamage, ODam, and
 AdaptClean are not included and must be installed separately if enabled.
 The environment was tested on Linux x86-64. It uses Python 3.10 rather than
 the Python 3.13.5 used in the original evaluation because the samtools 1.13
@@ -100,6 +101,7 @@ All tools must be available on PATH unless overridden via flags.
 
 - [DeDup](https://github.com/apeltzer/DeDup) 0.12.9 or later (required for the default `--dedup-method hybrid`; not required for `samtools`)
 - mapDamage (required only if `--run-mapdamage` is used)
+- [ODam](https://github.com/BiodiversityExtinction/ODam) and Python `pysam` (required only with `--run-odam`; `Rscript` is optional for PDF plots)
 - [AdaptClean](https://github.com/bilalbioinfo/AdaptClean) (required only with `--run-adaptclean`)
 
 DeDup can be installed from Bioconda:
@@ -109,6 +111,11 @@ DeDup can be installed from Bioconda:
 AdaptClean currently builds from its source repository with `make`, producing
 `bin/AdaptClean`. Provide that executable with `--adaptclean /path/to/bin/AdaptClean`
 if it is not on `PATH`. PlainMap does not bundle AdaptClean.
+
+For ODam, install `pysam`, download `ODam.py` from its repository, and make it
+executable (`chmod +x ODam.py`). Put it on `PATH` or use
+`--odam /path/to/ODam.py`. The Python interpreter in its shebang must have
+`pysam` installed. PlainMap does not bundle ODam.
 
 ---
 
@@ -186,7 +193,7 @@ output chunk directly; there is no post-fastp pooling and re-splitting step.
    - `hybrid` (default): DeDup `--merged` for SE-like reads and samtools `fixmate + markdup` for unmerged PE reads
    - `samtools`: v0.1-compatible samtools `markdup` processing of the combined BAM
 11. Final sorting, indexing, and read group assignment
-12. Optional mapDamage
+12. Optional mapDamage and ODam on the final BAM
 13. Coverage and depth statistics
 14. Fragment-aware summary statistics
 15. Cleanup (optional retention of intermediates)
@@ -200,6 +207,7 @@ Common defaults (you can usually omit these):
 - Resume is ON by default (`--no-resume` disables it)
 - Delete-as-you-go is ON by default (`--no-delete-as-you-go` disables it)
 - mapDamage is OFF by default (`--run-mapdamage` enables it)
+- ODam is OFF by default (`--run-odam` enables it)
 - Unmapped FASTQ export is OFF by default (`--emit-unmapped-fastq` enables it)
 - Hybrid duplicate handling is used by default (`--dedup-method samtools` selects the v0.1-compatible policy)
 - Ancient modes use `bwa aln -o 2` by default (`--gap-opens 1` restores the earlier default)
@@ -282,6 +290,8 @@ Optional parameters:
 | `--trim-only` | off | Run trimming and prepare mapping inputs, then exit before mapping. |
 | `--run-mapdamage` | off | Run mapDamage on final BAM. With `--threads` > 1 and more than one contig has mapped reads, the BAM is split by whole contig and scanned by mapDamage in parallel, then results are merged before final plotting; mapDamage itself is never modified, and the count tables are numerically equivalent to a single-process run. |
 | `--mapdamage-serial` | off | Force the original single-process mapDamage behavior even when `--threads` > 1. |
+| `--run-odam` | off | Profile transversion mismatches on the final, duplicate-filtered BAM. Writes summary and per-position TSVs, plus a PDF when `Rscript` is available. |
+| `--odam-max-reads INT` | `1000000` | ODam randomly samples up to this many eligible reads with its default seed (`1`); `0` processes all eligible reads. ODam uses PlainMap's `--mapq` value and its own default minimum base quality of 30. |
 | `--tmpdir DIR` | auto | Custom temp/scratch directory. |
 | `--keep-intermediate` | off | Keep `<outdir>/<prefix>/work` after successful completion. |
 | `--no-resume` | off | Disable checkpoint resume behavior. |
@@ -300,6 +310,7 @@ Tool override parameters:
 | `--samtools CMD` | samtools executable/command to use. |
 | `--dedup CMD` | DeDup executable/command to use. This is a tool-path override, not a method selector. |
 | `--mapdamage CMD` | mapDamage executable/command to use. |
+| `--odam CMD` | Executable ODam.py command or path to use with `--run-odam`. |
 | `--python CMD` | Python executable/command to use. |
 
 Modern DNA:
@@ -380,6 +391,24 @@ Pilot run:
       --outdir results \
       --pilot-fragments 10000000
 
+Optional ODam profile (provide the executable if it is not on `PATH`):
+
+    bash plainmap.sh \
+      --manifest manifest.txt \
+      --prefix SAMPLE1 \
+      --ref reference.fa \
+      --outdir results \
+      --run-odam \
+      --odam /path/to/ODam.py
+
+ODam runs after duplicate removal and BAM indexing. Its profile uses the final
+BAM, PlainMap's `--mapq` threshold, ODam's 30-base-quality default, and a
+reproducible random sample of up to one million eligible reads. Use
+`--odam-max-reads 0` to profile all eligible reads; this can take longer. A
+missing `Rscript` skips only the PDF, not the TSV outputs. Enable ODam in the
+initial command; changing the option on resume requires `--reset` or a new
+prefix because PlainMap checks the recorded run configuration.
+
 Export unmapped reads as FASTQ:
 
     bash plainmap.sh \
@@ -410,6 +439,7 @@ Main outputs:
 Optional outputs:
 
 - SAMPLE_mapdamage/ (if enabled)
+- SAMPLE_odam/ (if enabled; summary and per-position TSVs, plus a PDF when `Rscript` is available)
 - SAMPLE.unmapped.R1.fastq.gz (if `--emit-unmapped-fastq`)
 - SAMPLE.unmapped.R2.fastq.gz (if `--emit-unmapped-fastq`)
 - SAMPLE.unmapped.SE.fastq.gz (if `--emit-unmapped-fastq`)
